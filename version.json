@@ -1,0 +1,22 @@
+{
+  "updatedAt": "2026-10-29",
+  "tab-yield-calc": {
+    "version": 1,
+    "note": "新增「收益试算」Tab：金额/年化/期限正向测算、目标收益反向测算、万份收益与年化互算"
+  },
+  "products": {
+    "version": 1,
+    "count": 58,
+    "note": "初始版本"
+  },
+  "benefits": {
+    "version": 1,
+    "count": 24,
+    "note": "初始版本"
+  },
+  "weekly": {
+    "version": 2,
+    "count": 4,
+    "note": "2026-W36 本周主推（自动扫描素材）"
+  }
+}
