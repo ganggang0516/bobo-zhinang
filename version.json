@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-10-29",
+  "updatedAt": "2026-12-03",
   "tab-yield-calc": {
     "version": 1,
     "note": "新增「收益试算」Tab：金额/年化/期限正向测算、目标收益反向测算、万份收益与年化互算"
@@ -18,5 +18,11 @@
     "version": 2,
     "count": 4,
     "note": "2026-W36 本周主推（自动扫描素材）"
+  },
+  "roster": {
+    "version": 1,
+    "count": 1502,
+    "branches": 225,
+    "note": "登录只填工号（roster.json v3：idMap→pid=sha256[0:16]工号，pidBranch 自动返写支行，不含明文/姓名）；未收录工号必须手填支行（person_key=raw:前缀）；visit_log 上报三类事件：login/question/feature（feature=Tab 切换与复制动作，type/feature/product_count 列），需配置 cloud-config.json"
   }
 }

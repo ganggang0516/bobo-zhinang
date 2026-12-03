@@ -1457,12 +1457,18 @@ tbody tr:last-child td { border-bottom: none; }
     <!-- Employee login -->
     <div id="loginFormEmployee">
       <div class="form-group">
-        <label>员工号 <span style="color:var(--danger);">*</span></label>
-        <input type="text" id="employeeName" placeholder="请输入员工号（必填）" onkeydown="if(event.key==='Enter')employeeLogin()">
+        <label>员工工号 <span style="color:var(--danger);">*</span></label>
+        <input type="text" id="employeeName" inputmode="numeric" placeholder="请输入员工工号（必填）" onkeydown="if(event.key==='Enter')employeeLogin()">
       </div>
+      <div class="form-group" id="branchGroup" style="display:none;">
+        <label>所属支行 <span style="color:var(--danger);">*</span></label>
+        <input type="text" id="branchInput" list="branchList" placeholder="花名册未收录，请填写所属支行" onkeydown="if(event.key==='Enter')employeeLogin()">
+        <datalist id="branchList"></datalist>
+      </div>
+      <div class="login-error" id="employeeError"></div>
       <button class="btn-login" onclick="employeeLogin()">进入系统</button>
     </div>
-    <p class="login-info">员工输入员工号即可使用<br>管理员登录后可查看本机使用日志（内容由总行统一维护）</p>
+    <p class="login-info">输入员工工号即可使用，支行自动识别；工号不在花名册时需补填所属支行<br>管理员登录后可查看本机使用日志（内容由总行统一维护）</p>
   </div>
 </div>
 
@@ -1580,6 +1586,7 @@ tbody tr:last-child td { border-bottom: none; }
                 <th>时间</th>
                 <th>类型</th>
                 <th>员工号</th>
+                <th>支行</th>
                 <th>问题内容</th>
                 <th>推荐产品数</th>
               </tr>
@@ -1856,12 +1863,121 @@ async function adminLogin() {
   enterApp();
 }
 
-function employeeLogin() {
-  var empId = document.getElementById('employeeName').value.trim();
-  if (!empId) { showToast('请输入员工号', 'error'); return; }
+// ===== ROSTER（花名册匹配，哈希存储，不含明文姓名） =====
+var rosterCache = null;
+var branchListFilled = false;
+function fetchRoster() {
+  if (rosterCache) return Promise.resolve(rosterCache);
+  // fetchJSON 兼容离线单文件版（roster.json 已内嵌）
+  return fetchJSON('roster.json')
+    .then(function(j){ rosterCache = j; return j; })
+    .catch(function(){ rosterCache = null; return null; });
+}
+
+// ===== 使用统计上报（云服务；未配置 cloud-config.json 时静默跳过） =====
+var cloudCfgPromise = null;
+function fetchCloudConfig() {
+  if (cloudCfgPromise) return cloudCfgPromise;
+  cloudCfgPromise = fetch('cloud-config.json?_t=' + Date.now())
+    .then(function(r){ return r.ok ? r.json() : null; })
+    .catch(function(){ return null; });
+  return cloudCfgPromise;
+}
+
+var cloudClientPromise = null;
+function getCloudClient(cfg) {
+  if (cloudClientPromise) return cloudClientPromise;
+  cloudClientPromise = new Promise(function(resolve, reject) {
+    var urls = [
+      'https://registry.npmmirror.com/@tencent-ai/workbuddy-cloud-sdk/dev/files/lib/index.global.js',
+      'https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js'
+    ];
+    var i = 0;
+    var s = document.createElement('script');
+    s.onload = function(){
+      try {
+        resolve(WorkBuddyCloud.createWorkBuddyCloud({ endpoint: cfg.endpoint, publishableKey: cfg.publishableKey }));
+      } catch(e){ reject(e); }
+    };
+    s.onerror = function(){
+      i++;
+      if (i < urls.length) { s.src = urls[i]; } else { cloudClientPromise = null; reject(new Error('sdk load failed')); }
+    };
+    s.src = urls[0];
+    document.head.appendChild(s);
+  });
+  return cloudClientPromise;
+}
+
+function reportVisit(entry) {
+  fetchCloudConfig().then(function(cfg){
+    if (!cfg || !cfg.endpoint || !cfg.publishableKey) return;
+    return getCloudClient(cfg).then(function(cloud){
+      return cloud.database.from(cfg.table || 'visit_log').insert({
+        type: entry.type || 'login',
+        person_name: entry.empId || '',
+        person_key: entry.key || '',
+        branch: entry.branch || '',
+        feature: entry.feature || '',
+        matched_roster: !!entry.matched,
+        product_count: entry.productCount || 0,
+        ua: navigator.userAgent
+      }).select();
+    }).catch(function(){ /* 上报失败不影响使用 */ });
+  }).catch(function(){ /* 网络异常不影响使用 */ });
+}
+
+// 功能使用上报（只进云端，不写本地日志页；未登录/管理员不记）
+var TAB_NAMES = { library: '产品库', weekly: '每周推荐', benefits: '权益库', calc: '收益试算', chat: '智能咨询', log: '使用日志' };
+function reportFeature(feature) {
+  if (isAdmin || !userName) return;
+  if (!feature) return;
+  reportVisit({ type: 'feature', feature: feature, empId: userName, branch: currentBranch, key: currentPid, matched: !!currentPid && currentPid.indexOf('raw:') !== 0, productCount: 0 });
+}
+
+var currentBranch = '';
+var currentPid = '';
+
+async function employeeLogin() {
+  var errEl = document.getElementById('employeeError');
+  errEl.textContent = '';
+  var val = document.getElementById('employeeName').value.trim();
+  if (!val) { errEl.textContent = '请输入员工工号'; return; }
+  var roster = await fetchRoster();
+  var info = null;
+  if (roster && roster.idMap) {
+    // 工号唯一匹配：pid = sha256[0:16](工号)，支行由 pidBranch 自动返写
+    var hk = (await sha256(val)).slice(0, 16);
+    var hk2 = (await sha256(val.replace(/^0+/, ''))).slice(0, 16);
+    var pid = roster.idMap[hk] || roster.idMap[hk2] || null;
+    if (pid) info = { branch: roster.pidBranch[pid] || '', matched: true, key: pid };
+  } else if (roster && roster.map) {
+    // v2 兼容
+    var keys = [val, val.replace(/^0+/, '')];
+    for (var i = 0; i < keys.length && !info; i++) {
+      if (!keys[i]) continue;
+      var hk = (await sha256(keys[i])).slice(0, 16);
+      if (roster.map[hk]) info = { branch: roster.map[hk], matched: true, key: hk };
+    }
+  }
+  if (!info) {
+    // 花名册未收录：必须填写所属支行
+    document.getElementById('branchGroup').style.display = 'block';
+    if (!branchListFilled && roster && roster.branches) {
+      var dl = document.getElementById('branchList');
+      dl.innerHTML = roster.branches.map(function(b){ return '<option value="' + b + '"></option>'; }).join('');
+      branchListFilled = true;
+    }
+    var bv = document.getElementById('branchInput').value.trim();
+    if (!bv) { errEl.textContent = '工号「' + val + '」不在花名册中，请填写所属支行后再进入'; return; }
+    var rawKey = 'raw:' + (await sha256(val + '|' + bv)).slice(0, 16);
+    info = { branch: bv, matched: false, key: rawKey };
+  }
   isAdmin = false;
-  userName = empId;
-  recordLogin(empId);
+  userName = val;
+  currentBranch = info.branch;
+  currentPid = info.key || '';
+  recordLogin(val, info);
   enterApp();
 }
 
@@ -1891,8 +2007,12 @@ function logout() {
   document.getElementById('appPage').classList.remove('active');
   document.getElementById('loginPage').style.display = 'flex';
   document.getElementById('adminPassword').value = '';
+  document.getElementById('branchInput').value = '';
+  document.getElementById('branchGroup').style.display = 'none';
   isAdmin = false;
   userName = '';
+  currentBranch = '';
+  currentPid = '';
 }
 
 function updateUserBadge() {
@@ -2049,6 +2169,7 @@ function updateProductCount() {
 var currentTab = 'chat';
 function switchTab(tab) {
   currentTab = tab;
+  reportFeature(TAB_NAMES[tab] || '');
   document.querySelectorAll('.tab-btn').forEach(function(b){ b.classList.remove('active'); });
   document.querySelectorAll('.tab-content').forEach(function(c){ c.classList.remove('active'); });
   document.querySelector('[data-tab="' + tab + '"]').classList.add('active');
@@ -2231,6 +2352,7 @@ function computeYield() {
 function copyCalcResult() {
   var r = ycLast || computeYield();
   if (!r) { showToast('请先填写有效的试算条件', 'error'); return; }
+  reportFeature('复制-试算结果');
   var sel = document.getElementById('calcProduct');
   var pname = '';
   if (sel && sel.value) {
@@ -3271,10 +3393,14 @@ function saveLogs(logs) {
   }
 }
 
-function recordLogin(empId) {
+function recordLogin(empId, info) {
+  info = info || {};
   var entry = {
     type: 'login',
     empId: empId || '未知',
+    branch: info.branch || '',
+    key: info.key || '',
+    matched: !!info.matched,
     time: new Date().toISOString(),
     question: '',
     productCount: 0
@@ -3284,12 +3410,17 @@ function recordLogin(empId) {
   try { logs = JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch(e) { logs = []; }
   logs.push(entry);
   saveLogs(logs);
+  // 上报云端使用统计（未配置时静默跳过）
+  reportVisit(entry);
 }
 
 function recordQuestion(empId, question, productCount) {
   var entry = {
     type: 'question',
     empId: empId || '',
+    branch: currentBranch || '',
+    key: currentPid || '',
+    matched: !!currentPid && currentPid.indexOf('raw:') !== 0,
     time: new Date().toISOString(),
     question: question || '',
     productCount: productCount || 0
@@ -3299,6 +3430,8 @@ function recordQuestion(empId, question, productCount) {
   try { logs = JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch(e) { logs = []; }
   logs.push(entry);
   saveLogs(logs);
+  // 上报云端使用统计（未配置时静默跳过；问题文本不出本机，只记次数）
+  reportVisit(entry);
 }
 
 function renderLogs() {
@@ -3344,7 +3477,7 @@ function renderLogs() {
     cloudStatusEl.style.borderColor = '#e2e8f0';
     cloudStatusEl.style.color = 'var(--text-secondary)';
     cloudStatusEl.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg> 本机日志 ' + logs.length + ' 条 · 当前筛选 ' + filtered.length +
-      ' 条 · 日志不上传服务器，换设备/清缓存后不会保留';
+      ' 条 · 登录记录会同时上报总行使用统计（支行维度）';
   }
 
   var emptyEl = document.getElementById('logEmpty');
@@ -3371,6 +3504,7 @@ function renderLogs() {
       '<td style="white-space:nowrap;color:var(--text-secondary);font-size:12px;">' + timeStr + '</td>' +
       '<td><span class="log-type-badge ' + typeClass + '">' + typeLabel + '</span></td>' +
       '<td style="font-weight:600;">' + esc(l.empId) + '</td>' +
+      '<td style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">' + esc(l.branch || '-') + '</td>' +
       '<td><div class="log-question-text" title="' + esc(l.question || '-') + '">' + esc(l.question || '-') + '</div></td>' +
       '<td style="text-align:center;">' + (l.productCount > 0 ? l.productCount : '-') + '</td>' +
       '</tr>';
@@ -3380,12 +3514,13 @@ function renderLogs() {
 
 function exportLogsCSV() {
   var logs = getLogs().slice().reverse();
-  var csv = '\uFEFF时间,类型,员工号,问题内容,推荐产品数\n';
+  var csv = '\uFEFF时间,类型,员工号,支行,问题内容,推荐产品数\n';
   for (var i = 0; i < logs.length; i++) {
     var l = logs[i];
     csv += '"' + l.time + '",';
     csv += '"' + (l.type === 'login' ? '登录' : '提问') + '",';
     csv += '"' + l.empId + '",';
+    csv += '"' + (l.branch || '') + '",';
     csv += '"' + (l.question || '').replace(/"/g, '""') + '",';
     csv += '"' + l.productCount + '"\n';
   }
@@ -3431,6 +3566,7 @@ function clearLogs() {
 function copyBenefit(id) {
   var b = benefits.find(function(x){ return x.id === id; });
   if (!b) return;
+  reportFeature('复制-权益话术');
   var text = b.title + '\n' + (b.target ? '适用客群：' + b.target + '\n' : '') + (b.period ? '有效期：' + b.period + '\n' : '') + '\n' + b.content;
   if (navigator.clipboard) {
     navigator.clipboard.writeText(text).then(function(){
@@ -3749,6 +3885,7 @@ function weekKeyLabel(key) {
 function copyWeeklyProduct(id) {
   var w = weeklyProducts.find(function(x) { return x.id === id; });
   if (!w) return;
+  reportFeature('复制-每周推荐');
   var p = products.find(function(x) { return x.id === w.productId; });
   if (!p) { showToast('产品不存在', 'error'); return; }
   var text = '【本周推荐】' + p.name + '\n';
