@@ -1961,7 +1961,16 @@ async function employeeLogin() {
     }
   }
   if (!info) {
-    // 花名册未收录：必须填写所属支行
+    // 本机记住的手填支行：上次手填过就不再问（换工号或换设备不通用）
+    var savedBranches = {};
+    try { savedBranches = JSON.parse(localStorage.getItem('bobo_manual_branch') || '{}'); } catch(e) { savedBranches = {}; }
+    if (savedBranches[val]) {
+      var rawKey = 'raw:' + (await sha256(val + '|' + savedBranches[val])).slice(0, 16);
+      info = { branch: savedBranches[val], matched: false, key: rawKey };
+    }
+  }
+  if (!info) {
+    // 花名册未收录且本机无记录：必须填写所属支行
     document.getElementById('branchGroup').style.display = 'block';
     if (!branchListFilled && roster && roster.branches) {
       var dl = document.getElementById('branchList');
@@ -1970,6 +1979,8 @@ async function employeeLogin() {
     }
     var bv = document.getElementById('branchInput').value.trim();
     if (!bv) { errEl.textContent = '工号「' + val + '」不在花名册中，请填写所属支行后再进入'; return; }
+    // 记住这个工号的支行，下次登录免填
+    try { savedBranches[val] = bv; localStorage.setItem('bobo_manual_branch', JSON.stringify(savedBranches)); } catch(e) {}
     var rawKey = 'raw:' + (await sha256(val + '|' + bv)).slice(0, 16);
     info = { branch: bv, matched: false, key: rawKey };
   }
